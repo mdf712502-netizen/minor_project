@@ -1,0 +1,283 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>AI Gesture Pen Pro</title>
+    <style>
+        body {
+            margin: 0;
+            overflow: hidden;
+            background: #0a0a12;
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+        }
+
+        /* Watermark Style */
+        .watermark {
+            position: absolute;
+            bottom: 20px;
+            left: 20px;
+            z-index: 30;
+            color: rgba(255, 255, 255, 0.3);
+            font-size: 14px;
+            letter-spacing: 2px;
+            pointer-events: none;
+            text-transform: uppercase;
+            font-weight: bold;
+        }
+
+        /* The Drawing Surface */
+        #drawCanvas {
+            position: absolute;
+            top: 0;
+            left: 0;
+            z-index: 5;
+        }
+
+        /* Camera Feed */
+        #video-container {
+            position: absolute;
+            bottom: 20px;
+            right: 20px;
+            width: 200px;
+            height: 150px;
+            border-radius: 15px;
+            overflow: hidden;
+            border: 3px solid #3b82f6;
+            transform: scaleX(-1); /* Mirror camera */
+            z-index: 10;
+        }
+
+        #input_video {
+            width: 100%;
+            height: 100%;
+            object-fit: cover;
+        }
+
+        /* The Pen Symbol */
+        #pen-cursor {
+            position: absolute;
+            width: 40px;
+            height: 40px;
+            font-size: 30px;
+            pointer-events: none;
+            z-index: 100;
+            display: none;
+            margin-left: -5px;
+            margin-top: -30px;
+        }
+
+        /* UI Overlay */
+        .controls {
+            position: absolute;
+            top: 20px;
+            left: 20px;
+            z-index: 20;
+            background: rgba(255, 255, 255, 0.1);
+            backdrop-filter: blur(10px);
+            padding: 15px;
+            border-radius: 12px;
+            color: white;
+            border: 1px solid rgba(255, 255, 255, 0.2);
+            display: flex;
+            flex-direction: column;
+            gap: 10px;
+        }
+
+        .control-group {
+            display: flex;
+            align-items: center;
+            gap: 10px;
+            font-size: 14px;
+        }
+
+        button {
+            background: #ef4444;
+            color: white;
+            border: none;
+            padding: 8px 15px;
+            border-radius: 5px;
+            cursor: pointer;
+            font-weight: bold;
+        }
+
+        button:hover {
+            background: #dc2626;
+        }
+
+        .status {
+            font-size: 13px;
+            font-weight: bold;
+            color: #60a5fa;
+            margin-bottom: 5px;
+        }
+
+        input[type="color"] {
+            border: none;
+            width: 30px;
+            height: 30px;
+            cursor: pointer;
+            background: none;
+        }
+    </style>
+</head>
+<body>
+
+    <!-- Watermark Added Here -->
+    <div class="watermark">Sk Fardin</div>
+
+    <div class="controls">
+        <div class="status" id="status">Loading AI Models...</div>
+        
+        <div class="control-group">
+            <label>Color:</label>
+            <input type="color" id="colorPicker" value="#3b82f6">
+        </div>
+
+        <div class="control-group">
+            <label>Size:</label>
+            <input type="range" id="sizePicker" min="1" max="50" value="6">
+        </div>
+
+        <button onclick="clearCanvas()">Clear Canvas</button>
+        <div style="font-size: 11px; opacity: 0.8; margin-top: 5px;">
+            👌 Pinch Index/Thumb to Draw<br>
+            ✌️ Index/Middle Finger to Erase
+        </div>
+    </div>
+
+    <!-- The Virtual Pen -->
+    <div id="pen-cursor">🖋️</div>
+
+    <div id="video-container">
+        <video id="input_video"></video>
+    </div>
+
+    <canvas id="drawCanvas"></canvas>
+
+    <!-- MediaPipe Scripts -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js"></script>
+
+    <script>
+        const videoElement = document.getElementById('input_video');
+        const canvasElement = document.getElementById('drawCanvas');
+        const canvasCtx = canvasElement.getContext('2d');
+        const penCursor = document.getElementById('pen-cursor');
+        const statusText = document.getElementById('status');
+        const colorPicker = document.getElementById('colorPicker');
+        const sizePicker = document.getElementById('sizePicker');
+
+        let lastX = 0;
+        let lastY = 0;
+        let isDrawing = false;
+        let smoothedX = 0;
+        let smoothedY = 0;
+        const smoothingFactor = 0.3; 
+
+        function resize() {
+            canvasElement.width = window.innerWidth;
+            canvasElement.height = window.innerHeight;
+            clearCanvas();
+        }
+
+        window.addEventListener('resize', resize);
+        resize();
+
+        function clearCanvas() {
+            canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+            isDrawing = false;
+        }
+
+        function getDistance(p1, p2) {
+            return Math.hypot(p1.x - p2.x, p1.y - p2.y);
+        }
+
+        function onResults(results) {
+            if (results.multiHandLandmarks && results.multiHandLandmarks.length > 0) {
+                penCursor.style.display = "block";
+                const landmarks = results.multiHandLandmarks[0];
+
+                const thumbTip = landmarks[4];
+                const indexTip = landmarks[8];
+                const middleTip = landmarks[12];
+
+                const targetX = (1 - indexTip.x) * canvasElement.width;
+                const targetY = indexTip.y * canvasElement.height;
+
+                smoothedX += (targetX - smoothedX) * smoothingFactor;
+                smoothedY += (targetY - smoothedY) * smoothingFactor;
+
+                penCursor.style.left = `${smoothedX}px`;
+                penCursor.style.top = `${smoothedY}px`;
+
+                const pinchDist = getDistance(indexTip, thumbTip);
+                const eraserDist = getDistance(indexTip, middleTip);
+
+                if (pinchDist < 0.05) {
+                    statusText.innerText = "Status: Drawing";
+                    draw(smoothedX, smoothedY, colorPicker.value);
+                } else if (eraserDist < 0.04) {
+                    statusText.innerText = "Status: Erasing...";
+                    draw(smoothedX, smoothedY, '#0a0a12', 40); 
+                } else {
+                    isDrawing = false;
+                    statusText.innerText = "Status: Hovering";
+                }
+            } else {
+                statusText.innerText = "Looking for hand...";
+                penCursor.style.display = "none";
+                isDrawing = false;
+            }
+        }
+
+        function draw(x, y, color, size = sizePicker.value) {
+            if (!isDrawing) {
+                lastX = x;
+                lastY = y;
+                isDrawing = true;
+            }
+            canvasCtx.beginPath();
+            canvasCtx.moveTo(lastX, lastY);
+            canvasCtx.lineTo(x, y);
+            canvasCtx.strokeStyle = color;
+            canvasCtx.lineWidth = size;
+            canvasCtx.lineCap = 'round';
+            canvasCtx.lineJoin = 'round';
+            
+            if(color !== '#0a0a12') {
+                canvasCtx.shadowBlur = 5;
+                canvasCtx.shadowColor = color;
+            } else {
+                canvasCtx.shadowBlur = 0;
+            }
+            
+            canvasCtx.stroke();
+            lastX = x;
+            lastY = y;
+        }
+
+        const hands = new Hands({
+            locateFile: (file) => `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`
+        });
+
+        hands.setOptions({
+            maxNumHands: 1,
+            modelComplexity: 1,
+            minDetectionConfidence: 0.7,
+            minTrackingConfidence: 0.7
+        });
+
+        hands.onResults(onResults);
+
+        const camera = new Camera(videoElement, {
+            onFrame: async () => {
+                await hands.send({image: videoElement});
+            },
+            width: 640,
+            height: 480
+        });
+        camera.start();
+    </script>
+</body>
+</html>
